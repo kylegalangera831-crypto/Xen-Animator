@@ -1,0 +1,46 @@
+name: Build Animator Mod
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [Android64, Android32]
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip the mod
+        id: src
+        run: |
+          ZIP=$(ls *.zip | head -n 1)
+          if [ -z "$ZIP" ]; then echo "No zip file in the repo root"; exit 1; fi
+          unzip -o "$ZIP" -d _mod
+          JSON=$(find _mod -name mod.json -not -path '*/__MACOSX/*' | head -n 1)
+          if [ -z "$JSON" ]; then echo "No mod.json inside the zip"; exit 1; fi
+          echo "dir=$(dirname "$JSON")" >> "$GITHUB_OUTPUT"
+
+      - uses: geode-sdk/build-geode-mod@main
+        with:
+          sdk: v5.11.2
+          target: ${{ matrix.target }}
+          path: ${{ steps.src.outputs.dir }}
+          combine: true
+
+  package:
+    name: Package .geode
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: geode-sdk/build-geode-mod/combine@main
+        id: combine
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CollabEditor-Animator
+          path: ${{ steps.combine.outputs.build-output }}
