@@ -1,0 +1,86 @@
+name: Build Xen Animator
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        gd: ['2.2081', '2.2091']
+        target: [Android64, Android32]
+        include:
+          - gd: '2.2081'
+            geode: '5.11.2'
+          - gd: '2.2091'
+            geode: '6.1.0'
+    name: GD ${{ matrix.gd }} ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip and set versions
+        id: src
+        run: |
+          ZIP=$(ls *.zip | head -n 1)
+          if [ -z "$ZIP" ]; then echo "No zip file in the repo root"; exit 1; fi
+          unzip -o "$ZIP" -d _mod
+          JSON=$(find _mod -name mod.json -not -path '*/__MACOSX/*' | head -n 1)
+          if [ -z "$JSON" ]; then echo "No mod.json inside the zip"; exit 1; fi
+          jq '.geode="${{ matrix.geode }}" | .gd.android="${{ matrix.gd }}"' "$JSON" > mod.tmp
+          mv mod.tmp "$JSON"
+          echo "dir=$(dirname "$JSON")" >> "$GITHUB_OUTPUT"
+
+      - uses: geode-sdk/build-geode-mod@main
+        id: build
+        with:
+          sdk: v${{ matrix.geode }}
+          target: ${{ matrix.target }}
+          path: ${{ steps.src.outputs.dir }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.gd }}-${{ matrix.target }}
+          path: ${{ steps.build.outputs.build-output }}
+
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    needs: build
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: parts
+
+      # A .geode file is a zip, so the 32-bit and 64-bit builds merge by combining files
+      - name: Merge
+        run: |
+          mkdir out
+          for GD in 2.2081 2.2091; do
+            FILES=$(find parts -path "parts/part-$GD-*" -name '*.geode')
+            if [ $(echo "$FILES" | grep -c geode) -ne 2 ]; then echo "::warning::GD $GD did not build for both targets"; continue; fi
+            mkdir "m$GD"
+            for F in $FILES; do unzip -o "$F" -d "m$GD"; done
+            (cd "m$GD" && zip -r "../out/XenAnimator-GD$GD.geode" .)
+          done
+          ls out/*.geode
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: XenAnimator
+          path: out/*.geode
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v2.0.0-build${{ github.run_number }}" out/*.geode \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Xen Animator build ${{ github.run_number }}" \
+            --notes "GD 2.2081 needs Geode 5.11.2. GD 2.2091 needs Geode 6.1.0."
